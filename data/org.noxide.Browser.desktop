@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Noxide Browser
+Comment=Hizli ve hafif web tarayicisi
+Exec=noxide %u
+Icon=org.noxide.Browser
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+StartupNotify=true
+StartupWMClass=org.noxide.Browser
