@@ -1,4 +1,9 @@
 /target
 *.swp
 *~
+
+# Sirlar ve yerel araclar (repoya commit edilmez)
 .gh-token
+/Ekran*.png
+/install.sh
+/push.sh
