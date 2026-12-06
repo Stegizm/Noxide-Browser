@@ -1,38 +1,47 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use adw::prelude::*;
 use gtk::{
-    Box as GtkBox, Button, Entry, Image, Label, ListBox, Orientation, PolicyType, Popover,
-    ProgressBar, ScrolledWindow, Separator, Stack, WindowControls, WindowHandle,
+    Box as GtkBox, Button, DragSource, DropTarget, Entry, EventSequenceState, GestureClick, Image,
+    Label, ListBox, Orientation, PolicyType, Popover, ProgressBar, Revealer,
+    RevealerTransitionType, ScrolledWindow, SearchEntry, Separator, Stack, WindowControls,
+    WindowHandle,
 };
 use webkit6::prelude::*;
-use webkit6::{Download, NetworkSession};
+use webkit6::{Download, NetworkSession, UserContentManager};
 
 use crate::address_bar;
 use crate::config;
+use crate::filter;
 use crate::newtab;
 use crate::storage::{self, Db};
 use crate::tab::Tab;
+use crate::userscripts;
 
-pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+pub fn build(app: &adw::Application) -> Browser {
     newtab::register_scheme();
-    Browser::new(app, false).window
+    Browser::new(app, false)
 }
 
-pub fn build_private(app: &adw::Application) -> adw::ApplicationWindow {
+pub fn build_private(app: &adw::Application) -> Browser {
     newtab::register_scheme();
-    Browser::new(app, true).window
+    Browser::new(app, true)
 }
 
 struct TabEntry {
+    id: u64,
     webview: webkit6::WebView,
     container: GtkBox,
 }
 
 #[derive(Clone)]
-struct Browser {
+pub struct Browser {
+    id: u64,
     window: adw::ApplicationWindow,
     stack: Stack,
     tab_strip: GtkBox,
@@ -40,6 +49,8 @@ struct Browser {
     forward: Button,
     reload: Button,
     address: Entry,
+    security: Image,
+    progress: ProgressBar,
     star: Button,
     menu: gtk::MenuButton,
     downloads_box: GtkBox,
@@ -47,8 +58,16 @@ struct Browser {
     bookmarks_bar: GtkBox,
     private: bool,
     session: Option<NetworkSession>,
+    ucm: UserContentManager,
     db: Db,
     tabs: Rc<RefCell<Vec<TabEntry>>>,
+    closed_tabs: Rc<RefCell<Vec<String>>>,
+    find_revealer: Revealer,
+    find_entry: SearchEntry,
+    find_label: Label,
+    ctx_open_new_tab: gio::SimpleAction,
+    ctx_copy_link: gio::SimpleAction,
+    ctx_save_image: gio::SimpleAction,
 }
 
 impl Browser {
@@ -65,6 +84,15 @@ impl Browser {
         } else {
             None
         };
+
+        // İçerik filtreleri (reklam/tracker) + kullanıcı betikleri.
+        let ucm = UserContentManager::new();
+        if std::env::var_os("NOXIDE_NO_ADBLOCK").is_none() {
+            filter::install(&ucm);
+        }
+        if std::env::var_os("NOXIDE_NO_USERSCRIPTS").is_none() {
+            userscripts::install(&ucm);
+        }
 
         // ── Sekme şeridi + pencere kontrolleri (özel başlık çubuğu) ────
         let tab_strip = GtkBox::new(Orientation::Horizontal, 4);
@@ -112,6 +140,15 @@ impl Browser {
         address.add_css_class("nox-address");
         address.set_activates_default(false);
 
+        let security = Image::new();
+        security.set_pixel_size(16);
+        security.set_visible(false);
+
+        let progress = ProgressBar::new();
+        progress.set_show_text(false);
+        progress.add_css_class("load-progress");
+        progress.set_visible(false);
+
         let star = toolbar_button("non-starred-symbolic", "Yer imlerine ekle");
 
         let downloads_button = gtk::MenuButton::new();
@@ -139,6 +176,7 @@ impl Browser {
         toolbar.append(&back);
         toolbar.append(&forward);
         toolbar.append(&reload);
+        toolbar.append(&security);
         toolbar.append(&address);
         toolbar.append(&downloads_button);
         toolbar.append(&star);
@@ -155,6 +193,29 @@ impl Browser {
         let bookmarks = GtkBox::new(Orientation::Horizontal, 8);
         bookmarks.add_css_class("bookmarks-bar");
 
+        // ── Sayfada bul çubuğu ────────────────────────────────────────
+        let find_entry = SearchEntry::new();
+        find_entry.set_placeholder_text(Some("Sayfada bul"));
+        find_entry.set_width_chars(24);
+        let find_label = Label::new(None);
+        find_label.add_css_class("dim-label");
+        let find_prev_btn = toolbar_button("go-up-symbolic", "Önceki eşleşme");
+        let find_next_btn = toolbar_button("go-down-symbolic", "Sonraki eşleşme");
+        let find_close_btn = toolbar_button("window-close-symbolic", "Kapat");
+        let find_box = GtkBox::new(Orientation::Horizontal, 6);
+        find_box.add_css_class("find-bar");
+        find_box.append(&find_entry);
+        find_box.append(&find_label);
+        find_box.append(&find_prev_btn);
+        find_box.append(&find_next_btn);
+        find_box.append(&find_close_btn);
+        find_box.set_halign(gtk::Align::End);
+        let find_revealer = Revealer::builder()
+            .transition_type(RevealerTransitionType::SlideDown)
+            .reveal_child(false)
+            .child(&find_box)
+            .build();
+
         // ── İçerik yığını ─────────────────────────────────────────────
         let stack = Stack::builder()
             .vexpand(true)
@@ -165,14 +226,26 @@ impl Browser {
         let root = GtkBox::new(Orientation::Vertical, 0);
         root.append(&tab_bar);
         root.append(&toolbar);
+        root.append(&progress);
         root.append(&bookmarks);
+        root.append(&find_revealer);
         root.append(&stack);
         window.set_content(Some(&root));
 
         let db = storage::open();
         storage::seed_defaults(&db);
 
+        let ctx_open_new_tab =
+            gio::SimpleAction::new("ctx-open-new-tab", Some(glib::VariantTy::STRING));
+        let ctx_copy_link = gio::SimpleAction::new("ctx-copy-link", Some(glib::VariantTy::STRING));
+        let ctx_save_image =
+            gio::SimpleAction::new("ctx-save-image", Some(glib::VariantTy::STRING));
+
+        // ── Adres çubuğu otomatik tamamlama ───────────────────────────
+        install_completion(&address, &db);
+
         let ui = Browser {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             window,
             stack,
             tab_strip,
@@ -180,6 +253,8 @@ impl Browser {
             forward,
             reload,
             address,
+            security,
+            progress,
             star,
             menu,
             downloads_box,
@@ -187,13 +262,22 @@ impl Browser {
             bookmarks_bar: bookmarks.clone(),
             private,
             session,
+            ucm,
             db,
             tabs: Rc::new(RefCell::new(Vec::new())),
+            closed_tabs: Rc::new(RefCell::new(Vec::new())),
+            find_revealer,
+            find_entry,
+            find_label,
+            ctx_open_new_tab,
+            ctx_copy_link,
+            ctx_save_image,
         };
 
         ui.wire_toolbar(&new_tab_btn);
         ui.wire_star();
         ui.wire_menu();
+        ui.wire_find(&find_prev_btn, &find_next_btn, &find_close_btn);
         ui.install_actions();
         ui.refresh_bookmarks_bar();
         let start_uri = std::env::var("NOXIDE_START_URL")
@@ -203,6 +287,38 @@ impl Browser {
         ui.add_tab(&start_uri);
         ui.address.grab_focus();
         ui
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn window(&self) -> adw::ApplicationWindow {
+        self.window.clone()
+    }
+
+    pub fn present(&self) {
+        self.window.present();
+    }
+
+    /// Komut satırı / harici bağlantı ile gelen URL'yi açar. Tek sekme boş
+    /// yeni sekme ise onu kullanır; aksi halde yeni sekme açar.
+    pub fn open_uri(&self, uri: &str) {
+        let reuse_newtab = {
+            let single = self.tabs.borrow().len() == 1;
+            single
+                && match self.current_webview().and_then(|wv| wv.uri()) {
+                    Some(uri) => uri.starts_with("sx://newtab"),
+                    None => true,
+                }
+        };
+        if reuse_newtab {
+            if let Some(wv) = self.current_webview() {
+                wv.load_uri(uri);
+            }
+        } else {
+            self.add_tab(uri);
+        }
     }
 
     fn wire_toolbar(&self, new_tab_btn: &Button) {
@@ -304,12 +420,11 @@ impl Browser {
             let window = self.window.clone();
             private.connect_clicked(move |_| {
                 pop.popdown();
-                if let Some(app) = window
-                    .application()
-                    .and_then(|a| a.downcast::<adw::Application>().ok())
-                {
-                    crate::window::build_private(&app).present();
-                }
+                let _ = gtk::prelude::WidgetExt::activate_action(
+                    &window,
+                    "app.private-window",
+                    None,
+                );
             });
         }
         list.append(&private);
@@ -389,7 +504,23 @@ impl Browser {
         let bar = ProgressBar::new();
         bar.set_fraction(0.0);
 
-        row.append(&name_label);
+        let cancel_btn = Button::from_icon_name("process-stop-symbolic");
+        cancel_btn.add_css_class("flat");
+        cancel_btn.set_tooltip_text(Some("İptal"));
+        let open_btn = Button::from_icon_name("document-open-symbolic");
+        open_btn.add_css_class("flat");
+        open_btn.set_tooltip_text(Some("Dosyayı aç"));
+        open_btn.set_visible(false);
+        let buttons = GtkBox::new(Orientation::Horizontal, 6);
+        buttons.append(&cancel_btn);
+        buttons.append(&open_btn);
+
+        name_label.set_hexpand(true);
+        let header = GtkBox::new(Orientation::Horizontal, 6);
+        header.append(&name_label);
+        header.append(&buttons);
+
+        row.append(&header);
         row.append(&status);
         row.append(&bar);
         self.downloads_box.append(&row);
@@ -403,6 +534,21 @@ impl Browser {
             });
         }
         {
+            let download = download.clone();
+            cancel_btn.connect_clicked(move |_| download.cancel());
+        }
+        {
+            let destination = destination.clone();
+            open_btn.connect_clicked(move |_| {
+                let uri = format!("file://{}", destination.to_string_lossy());
+                if let Err(err) =
+                    gtk::gio::AppInfo::launch_default_for_uri(&uri, None::<&gtk::gio::AppLaunchContext>)
+                {
+                    eprintln!("[noxide] dosya açılamadı: {err}");
+                }
+            });
+        }
+        {
             let bar = bar.clone();
             let status = status.clone();
             download.connect_estimated_progress_notify(move |d| {
@@ -413,7 +559,11 @@ impl Browser {
         }
         {
             let status = status.clone();
+            let cancel_btn = cancel_btn.clone();
+            let open_btn = open_btn.clone();
             download.connect_finished(move |d| {
+                cancel_btn.set_visible(false);
+                open_btn.set_visible(true);
                 if let Some(dest) = d.destination() {
                     status.set_text(&format!("Tamamlandı: {dest}"));
                 } else {
@@ -423,9 +573,92 @@ impl Browser {
         }
         {
             let status = status.clone();
+            let cancel_btn = cancel_btn.clone();
             download.connect_failed(move |_d, error| {
+                cancel_btn.set_visible(false);
                 status.set_text(&format!("Hata: {}", error.message()));
             });
+        }
+    }
+
+    fn wire_find(&self, prev: &Button, next: &Button, close: &Button) {
+        {
+            let ui = self.clone();
+            self.find_entry.connect_search_changed(move |_| ui.do_find());
+        }
+        {
+            let ui = self.clone();
+            self.find_entry.connect_activate(move |_| ui.find_next());
+        }
+        {
+            let ui = self.clone();
+            self.find_entry.connect_next_match(move |_| ui.find_next());
+        }
+        {
+            let ui = self.clone();
+            self.find_entry.connect_previous_match(move |_| ui.find_prev());
+        }
+        {
+            let ui = self.clone();
+            self.find_entry.connect_stop_search(move |_| ui.close_find());
+        }
+        {
+            let ui = self.clone();
+            prev.connect_clicked(move |_| ui.find_prev());
+        }
+        {
+            let ui = self.clone();
+            next.connect_clicked(move |_| ui.find_next());
+        }
+        {
+            let ui = self.clone();
+            close.connect_clicked(move |_| ui.close_find());
+        }
+    }
+
+    fn show_find(&self) {
+        self.find_revealer.set_reveal_child(true);
+        self.find_entry.grab_focus();
+        self.find_entry.select_region(0, -1);
+        self.do_find();
+    }
+
+    fn do_find(&self) {
+        let Some(wv) = self.current_webview() else {
+            return;
+        };
+        let Some(controller) = wv.find_controller() else {
+            return;
+        };
+        let text = self.find_entry.text().to_string();
+        if text.is_empty() {
+            controller.search_finish();
+            self.find_label.set_text("");
+            return;
+        }
+        let options = webkit6::FindOptions::CASE_INSENSITIVE.bits();
+        controller.search(&text, options, 1000);
+    }
+
+    fn find_next(&self) {
+        if let Some(controller) = self.current_webview().and_then(|wv| wv.find_controller()) {
+            controller.search_next();
+        }
+    }
+
+    fn find_prev(&self) {
+        if let Some(controller) = self.current_webview().and_then(|wv| wv.find_controller()) {
+            controller.search_previous();
+        }
+    }
+
+    fn close_find(&self) {
+        if let Some(controller) = self.current_webview().and_then(|wv| wv.find_controller()) {
+            controller.search_finish();
+        }
+        self.find_revealer.set_reveal_child(false);
+        if let Some(wv) = self.current_webview() {
+            wv.grab_focus();
         }
     }
 
@@ -565,7 +798,7 @@ impl Browser {
     }
 
     fn add_tab(&self, uri: &str) -> webkit6::WebView {
-        let tab = Tab::new(self.session.as_ref());
+        let tab = Tab::new(self.session.as_ref(), Some(&self.ucm));
         let webview = tab.webview.clone();
 
         if let Some(session) = webview.network_session() {
@@ -602,12 +835,35 @@ impl Browser {
         container.append(&close_btn);
         self.tab_strip.append(&container);
 
+        let tab_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let entry = TabEntry {
+            id: tab_id,
             webview: webview.clone(),
             container: container.clone(),
         };
         self.tabs.borrow_mut().push(entry);
         let index = self.tabs.borrow().len() - 1;
+
+        // ── Sürükle-bırak ile sıralama ────────────────────────────────
+        {
+            let source = DragSource::new();
+            source.set_actions(gtk::gdk::DragAction::MOVE);
+            source.connect_prepare(move |_s, _x, _y| {
+                Some(gtk::gdk::ContentProvider::for_value(&tab_id.to_value()))
+            });
+            container.add_controller(source);
+        }
+        {
+            let ui = self.clone();
+            let target = DropTarget::new(glib::Type::U64, gtk::gdk::DragAction::MOVE);
+            target.connect_drop(move |_t, value, _x, _y| {
+                if let Ok(src_id) = value.get::<u64>() {
+                    ui.drop_tab(src_id, tab_id);
+                }
+                true
+            });
+            container.add_controller(target);
+        }
 
         // ── Sinyaller ─────────────────────────────────────────────────
         {
@@ -644,6 +900,7 @@ impl Browser {
                 if ui.is_current(&wv) {
                     ui.set_address_from(w);
                     ui.sync_star();
+                    ui.update_security(w);
                 }
             });
         }
@@ -655,31 +912,40 @@ impl Browser {
                 }
             });
         }
+        let crash_count = Rc::new(Cell::new(0u32));
         {
             let ui = self.clone();
             let wv = webview.clone();
             let autoscrolled = Rc::new(Cell::new(false));
+            let crash_reset = crash_count.clone();
             webview.connect_load_changed(move |w, event| {
                 match event {
                     webkit6::LoadEvent::Started => {
                         if ui.is_current(&wv) {
                             ui.reload.set_icon_name("process-stop-symbolic");
                             ui.reload.set_tooltip_text(Some("Dur"));
+                            ui.progress.set_visible(true);
+                            ui.progress.set_fraction(0.0);
                         }
                     }
                     webkit6::LoadEvent::Finished => {
                         if ui.is_current(&wv) {
                             ui.reload.set_icon_name("view-refresh-symbolic");
                             ui.reload.set_tooltip_text(Some("Yenile"));
+                            ui.progress.set_visible(false);
+                            ui.progress.set_fraction(0.0);
                         }
                         if !ui.private {
                             if let Some(uri) = w.uri() {
                                 storage::record_visit(&ui.db, uri.as_str(), w.title().as_deref());
                             }
                         }
+                        ui.save_session();
                         if ui.is_current(&wv) {
                             ui.sync_star();
                         }
+                        ui.apply_zoom_for(w);
+                        crash_reset.set(0);
                         if std::env::var_os("NOXIDE_AUTOSCROLL").is_some()
                             && !autoscrolled.replace(true)
                         {
@@ -737,9 +1003,137 @@ impl Browser {
         }
         {
             let wv = webview.clone();
+            let crash_count = crash_count.clone();
             webview.connect_web_process_terminated(move |_w, reason| {
-                eprintln!("[noxide] web süreci sonlandı ({reason:?}); sayfa yeniden yükleniyor");
-                wv.reload();
+                let count = crash_count.get() + 1;
+                crash_count.set(count);
+                if count <= 3 {
+                    eprintln!(
+                        "[noxide] web süreci sonlandı ({reason:?}); yeniden yükleniyor ({count})"
+                    );
+                    wv.reload();
+                } else {
+                    eprintln!("[noxide] web süreci tekrar çöküyor; hata sayfası gösteriliyor");
+                    let url = wv.uri().map(|u| u.to_string()).unwrap_or_default();
+                    let html = error_page(
+                        &url,
+                        "Bu sayfa tekrar tekrar çöküyor. GPU modunu deneyin \
+                         (NOXIDE_GPU_MODE=on noxide).",
+                    );
+                    wv.load_html(&html, None);
+                }
+            });
+        }
+        {
+            let window = self.window.clone();
+            webview.connect_enter_fullscreen(move |_wv| {
+                window.fullscreen();
+                true
+            });
+        }
+        {
+            let window = self.window.clone();
+            webview.connect_leave_fullscreen(move |_wv| {
+                window.unfullscreen();
+                true
+            });
+        }
+        {
+            if let Some(controller) = webview.find_controller() {
+                let ui = self.clone();
+                let wv = webview.clone();
+                controller.connect_found_text(move |_c, count| {
+                    if ui.is_current(&wv) {
+                        if count == 0 {
+                            ui.find_label.set_text("Bulunamadı");
+                        } else {
+                            ui.find_label.set_text(&format!("{count} eşleşme"));
+                        }
+                    }
+                });
+                let ui = self.clone();
+                let wv = webview.clone();
+                controller.connect_failed_to_find_text(move |_c| {
+                    if ui.is_current(&wv) {
+                        ui.find_label.set_text("Bulunamadı");
+                    }
+                });
+            }
+        }
+
+        {
+            let ui = self.clone();
+            let wv = webview.clone();
+            let container_for = container.clone();
+            let gesture = GestureClick::new();
+            gesture.set_button(3);
+            container.add_controller(gesture.clone());
+            gesture.connect_pressed(move |g, _n, x, y| {
+                g.set_state(EventSequenceState::Claimed);
+                ui.show_tab_menu(&wv, &container_for, x, y);
+            });
+        }
+        {
+            let ui = self.clone();
+            let wv = webview.clone();
+            let gesture = GestureClick::new();
+            gesture.set_button(2);
+            container.add_controller(gesture.clone());
+            gesture.connect_pressed(move |g, _n, _x, _y| {
+                g.set_state(EventSequenceState::Claimed);
+                ui.close_by_webview(&wv);
+            });
+        }
+        {
+            let ui = self.clone();
+            let wv = webview.clone();
+            webview.connect_permission_request(move |_w, request| {
+                ui.handle_permission(&wv, request);
+                true
+            });
+        }
+        {
+            let ui = self.clone();
+            let wv = webview.clone();
+            webview.connect_estimated_load_progress_notify(move |w| {
+                if ui.is_current(&wv) {
+                    ui.progress.set_fraction(w.estimated_load_progress());
+                }
+            });
+        }
+        {
+            let ui = self.clone();
+            webview.connect_context_menu(move |_w, menu, hit| {
+                if hit.context_is_link() {
+                    if let Some(uri) = hit.link_uri() {
+                        let uri_str = uri.to_string();
+                        let target = glib::variant::ToVariant::to_variant(&uri_str);
+                        let open = webkit6::ContextMenuItem::from_gaction(
+                            &ui.ctx_open_new_tab,
+                            "Bağlantıyı yeni sekmede aç",
+                            Some(&target),
+                        );
+                        menu.append(&open);
+                        let copy = webkit6::ContextMenuItem::from_gaction(
+                            &ui.ctx_copy_link,
+                            "Bağlantı adresini kopyala",
+                            Some(&target),
+                        );
+                        menu.append(&copy);
+                    }
+                } else if hit.context_is_image() {
+                    if let Some(uri) = hit.image_uri() {
+                        let uri_str = uri.to_string();
+                        let target = glib::variant::ToVariant::to_variant(&uri_str);
+                        let save = webkit6::ContextMenuItem::from_gaction(
+                            &ui.ctx_save_image,
+                            "Resmi kaydet",
+                            Some(&target),
+                        );
+                        menu.append(&save);
+                    }
+                }
+                false
             });
         }
 
@@ -764,6 +1158,7 @@ impl Browser {
                 }
             }
         }
+        self.find_revealer.set_reveal_child(false);
         self.sync_toolbar();
     }
 
@@ -771,6 +1166,15 @@ impl Browser {
         let Some(index) = self.index_of(wv) else {
             return;
         };
+        if let Some(uri) = wv.uri() {
+            if uri.starts_with("http://") || uri.starts_with("https://") {
+                let mut closed = self.closed_tabs.borrow_mut();
+                closed.push(uri.to_string());
+                if closed.len() > 25 {
+                    closed.remove(0);
+                }
+            }
+        }
         let entry = self.tabs.borrow_mut().remove(index);
         self.stack.remove(&entry.webview);
         self.tab_strip.remove(&entry.container);
@@ -779,8 +1183,199 @@ impl Browser {
             self.add_tab(config::NEWTAB_URI);
             return;
         }
+        self.save_session();
         let new_index = index.min(self.tabs.borrow().len() - 1);
         self.select(new_index);
+    }
+
+    fn reopen_closed_tab(&self) {
+        let uri = self.closed_tabs.borrow_mut().pop();
+        if let Some(uri) = uri {
+            self.add_tab(&uri);
+        }
+    }
+
+    fn drop_tab(&self, src_id: u64, dst_id: u64) {
+        let positions = {
+            let tabs = self.tabs.borrow();
+            let Some(from) = tabs.iter().position(|t| t.id == src_id) else {
+                return;
+            };
+            let Some(to) = tabs.iter().position(|t| t.id == dst_id) else {
+                return;
+            };
+            (from, to)
+        };
+        self.reorder_tabs(positions.0, positions.1);
+    }
+
+    fn reorder_tabs(&self, from: usize, to: usize) {
+        if from == to {
+            return;
+        }
+        let mut tabs = self.tabs.borrow_mut();
+        let entry = tabs.remove(from);
+        let to = to.min(tabs.len());
+        tabs.insert(to, entry);
+        for t in tabs.iter() {
+            self.tab_strip.remove(&t.container);
+        }
+        for t in tabs.iter() {
+            self.tab_strip.append(&t.container);
+        }
+    }
+
+    fn duplicate_tab(&self, wv: &webkit6::WebView) {
+        if let Some(uri) = wv.uri() {
+            let url = uri.to_string();
+            self.add_tab(&url);
+        }
+    }
+
+    fn close_others(&self, keep: &webkit6::WebView) {
+        let to_close: Vec<webkit6::WebView> = self
+            .tabs
+            .borrow()
+            .iter()
+            .filter(|t| &t.webview != keep)
+            .map(|t| t.webview.clone())
+            .collect();
+        for wv in to_close {
+            self.close_by_webview(&wv);
+        }
+        if let Some(index) = self.index_of(keep) {
+            self.select(index);
+        }
+    }
+
+    fn show_tab_menu(&self, wv: &webkit6::WebView, parent: &GtkBox, x: f64, y: f64) {
+        let popover = Popover::new();
+        popover.set_parent(parent);
+        let list = GtkBox::new(Orientation::Vertical, 2);
+        list.set_margin_top(6);
+        list.set_margin_bottom(6);
+        list.set_margin_start(6);
+        list.set_margin_end(6);
+
+        let dup = menu_button("Çoğalt", "edit-copy-symbolic");
+        {
+            let ui = self.clone();
+            let wv = wv.clone();
+            let pop = popover.clone();
+            dup.connect_clicked(move |_| {
+                pop.popdown();
+                ui.duplicate_tab(&wv);
+            });
+        }
+        list.append(&dup);
+
+        let muted = wv.is_muted();
+        let mute = menu_button(
+            if muted { "Sesi aç" } else { "Sessize al" },
+            if muted {
+                "audio-volume-high-symbolic"
+            } else {
+                "audio-volume-muted-symbolic"
+            },
+        );
+        {
+            let wv = wv.clone();
+            let pop = popover.clone();
+            mute.connect_clicked(move |_| {
+                pop.popdown();
+                wv.set_is_muted(!wv.is_muted());
+            });
+        }
+        list.append(&mute);
+
+        list.append(&Separator::new(Orientation::Horizontal));
+
+        let close = menu_button("Sekmeyi kapat", "window-close-symbolic");
+        {
+            let ui = self.clone();
+            let wv = wv.clone();
+            let pop = popover.clone();
+            close.connect_clicked(move |_| {
+                pop.popdown();
+                ui.close_by_webview(&wv);
+            });
+        }
+        list.append(&close);
+
+        let close_others = menu_button("Diğer sekmeleri kapat", "window-close-symbolic");
+        {
+            let ui = self.clone();
+            let wv = wv.clone();
+            let pop = popover.clone();
+            close_others.connect_clicked(move |_| {
+                pop.popdown();
+                ui.close_others(&wv);
+            });
+        }
+        list.append(&close_others);
+
+        popover.set_child(Some(&list));
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.connect_closed(|p| p.unparent());
+        popover.popup();
+    }
+
+    #[allow(deprecated)]
+    fn handle_permission(&self, wv: &webkit6::WebView, request: &webkit6::PermissionRequest) {
+        use webkit6::prelude::PermissionRequestExt;
+
+        let host = wv
+            .uri()
+            .and_then(|u| url::Url::parse(u.as_str()).ok())
+            .and_then(|u| u.host_str().map(|h| h.to_string()))
+            .unwrap_or_default();
+        let kind = request.type_().name().to_string();
+        let label = permission_label(&kind);
+
+        if host.is_empty() {
+            request.deny();
+            return;
+        }
+
+        if let Some(decision) = storage::get_permission(&self.db, &host, &kind) {
+            if decision == "allow" {
+                request.allow();
+            } else {
+                request.deny();
+            }
+            return;
+        }
+
+        let dialog = gtk::MessageDialog::new(
+            Some(&self.window),
+            gtk::DialogFlags::MODAL,
+            gtk::MessageType::Question,
+            gtk::ButtonsType::None,
+            "İzin isteği",
+        );
+        dialog.set_secondary_text(Some(&format!(
+            "«{host}» sitesi şu izni istiyor: {label}.\n\nİzin verilsin mi?"
+        )));
+        dialog.add_button("Engelle", gtk::ResponseType::No);
+        dialog.add_button("İzin ver", gtk::ResponseType::Yes);
+        dialog.set_default_response(gtk::ResponseType::No);
+        {
+            let db = self.db.clone();
+            let request = request.clone();
+            let host = host.clone();
+            let kind = kind.clone();
+            dialog.connect_response(move |d, response| {
+                let allow = response == gtk::ResponseType::Yes;
+                if allow {
+                    request.allow();
+                } else {
+                    request.deny();
+                }
+                storage::set_permission(&db, &host, &kind, if allow { "allow" } else { "deny" });
+                d.close();
+            });
+        }
+        dialog.present();
     }
 
     fn set_address_from(&self, wv: &webkit6::WebView) {
@@ -788,6 +1383,46 @@ impl Browser {
             Some(uri) if !uri.starts_with("sx://newtab") => self.address.set_text(uri.as_str()),
             _ => self.address.set_text(""),
         }
+    }
+
+    fn update_security(&self, wv: &webkit6::WebView) {
+        let uri = wv.uri().map(|u| u.to_string()).unwrap_or_default();
+        if uri.starts_with("https://") {
+            self.security.set_icon_name(Some("channel-secure-symbolic"));
+            self.security.set_tooltip_text(Some("Güvenli bağlantı (HTTPS)"));
+            self.security.set_visible(true);
+        } else if uri.starts_with("http://") {
+            self.security.set_icon_name(Some("channel-insecure-symbolic"));
+            self.security.set_tooltip_text(Some("Güvenli değil (HTTP)"));
+            self.security.set_visible(true);
+        } else {
+            self.security.set_visible(false);
+        }
+    }
+
+    fn save_session(&self) {
+        let urls: Vec<String> = self
+            .tabs
+            .borrow()
+            .iter()
+            .filter_map(|t| t.webview.uri())
+            .map(|u| u.to_string())
+            .filter(|u| !u.starts_with("sx://newtab"))
+            .collect();
+        storage::save_session(&self.db, &urls);
+    }
+
+    /// Kaydedilmiş oturumu (sekmeleri) geri yükler. Varsa `true` döner.
+    pub fn restore_session(&self) -> bool {
+        let urls = storage::load_session(&self.db);
+        if urls.is_empty() {
+            return false;
+        }
+        self.open_uri(&urls[0]);
+        for url in urls.iter().skip(1) {
+            self.add_tab(url);
+        }
+        true
     }
 
     fn sync_toolbar(&self) {
@@ -805,17 +1440,26 @@ impl Browser {
         }
         self.set_address_from(&wv);
         self.sync_star();
+        self.update_security(&wv);
         if let Some(title) = wv.title() {
             self.window.set_title(Some(&self.format_title(title.as_str())));
         }
     }
 
     fn format_title(&self, page_title: &str) -> String {
-        if self.private {
-            format!("{} — {} (Gizli)", page_title, config::APP_NAME)
+        let base = page_title.trim();
+        let mut title = if base.contains(config::APP_NAME) || base.is_empty() {
+            base.to_string()
         } else {
-            format!("{} — {}", page_title, config::APP_NAME)
+            format!("{} — {}", base, config::APP_NAME)
+        };
+        if title.is_empty() {
+            title = config::APP_NAME.to_string();
         }
+        if self.private {
+            title.push_str(" (Gizli)");
+        }
+        title
     }
 
     fn install_actions(&self) {
@@ -906,6 +1550,79 @@ impl Browser {
         }
         self.window.add_action(&prev_tab);
 
+        let zoom_in = gio::SimpleAction::new("zoom-in", None);
+        {
+            let ui = ui.clone();
+            zoom_in.connect_activate(move |_, _| ui.zoom_by(1.1));
+        }
+        self.window.add_action(&zoom_in);
+
+        let zoom_out = gio::SimpleAction::new("zoom-out", None);
+        {
+            let ui = ui.clone();
+            zoom_out.connect_activate(move |_, _| ui.zoom_by(1.0 / 1.1));
+        }
+        self.window.add_action(&zoom_out);
+
+        let zoom_reset = gio::SimpleAction::new("zoom-reset", None);
+        {
+            let ui = ui.clone();
+            zoom_reset.connect_activate(move |_, _| ui.zoom_reset());
+        }
+        self.window.add_action(&zoom_reset);
+
+        let reopen = gio::SimpleAction::new("reopen-tab", None);
+        {
+            let ui = ui.clone();
+            reopen.connect_activate(move |_, _| ui.reopen_closed_tab());
+        }
+        self.window.add_action(&reopen);
+
+        let fullscreen = gio::SimpleAction::new("toggle-fullscreen", None);
+        {
+            let ui = ui.clone();
+            fullscreen.connect_activate(move |_, _| ui.toggle_fullscreen());
+        }
+        self.window.add_action(&fullscreen);
+
+        let find = gio::SimpleAction::new("find", None);
+        {
+            let ui = ui.clone();
+            find.connect_activate(move |_, _| ui.show_find());
+        }
+        self.window.add_action(&find);
+
+        {
+            let ui = ui.clone();
+            self.ctx_open_new_tab.connect_activate(move |_, param| {
+                if let Some(uri) = param.and_then(|v| v.str()) {
+                    ui.add_tab(uri);
+                }
+            });
+        }
+        self.window.add_action(&self.ctx_open_new_tab);
+        {
+            let ui = ui.clone();
+            self.ctx_copy_link.connect_activate(move |_, param| {
+                if let Some(text) = param.and_then(|v| v.str()).map(|s| s.to_string()) {
+                    ui.window.clipboard().set_text(&text);
+                }
+            });
+        }
+        self.window.add_action(&self.ctx_copy_link);
+        {
+            let ui = ui.clone();
+            self.ctx_save_image.connect_activate(move |_, param| {
+                if let Some(uri) = param.and_then(|v| v.str()).map(|s| s.to_string()) {
+                    if let Some(session) = ui.current_webview().and_then(|wv| wv.network_session())
+                    {
+                        let _ = session.download_uri(&uri);
+                    }
+                }
+            });
+        }
+        self.window.add_action(&self.ctx_save_image);
+
         if let Some(app) = self.window.application() {
             app.set_accels_for_action("win.new-tab", &["<Ctrl>t"]);
             app.set_accels_for_action("win.close-tab", &["<Ctrl>w"]);
@@ -915,6 +1632,63 @@ impl Browser {
             app.set_accels_for_action("win.forward", &["<Alt>Right"]);
             app.set_accels_for_action("win.next-tab", &["<Ctrl>Tab"]);
             app.set_accels_for_action("win.prev-tab", &["<Ctrl><Shift>Tab"]);
+            app.set_accels_for_action("win.zoom-in", &["<Ctrl>plus", "<Ctrl>equal", "<Ctrl>KP_Add"]);
+            app.set_accels_for_action("win.zoom-out", &["<Ctrl>minus", "<Ctrl>KP_Subtract"]);
+            app.set_accels_for_action("win.zoom-reset", &["<Ctrl>0", "<Ctrl>KP_0"]);
+            app.set_accels_for_action("win.reopen-tab", &["<Ctrl><Shift>t"]);
+            app.set_accels_for_action("win.toggle-fullscreen", &["F11"]);
+            app.set_accels_for_action("win.find", &["<Ctrl>f"]);
+        }
+    }
+
+    fn current_host(&self) -> Option<String> {
+        let uri = self.current_webview()?.uri()?;
+        url::Url::parse(uri.as_str())
+            .ok()?
+            .host_str()
+            .map(|h| h.to_string())
+    }
+
+    fn apply_zoom_for(&self, wv: &webkit6::WebView) {
+        let Some(uri) = wv.uri() else {
+            return;
+        };
+        let Ok(url) = url::Url::parse(uri.as_str()) else {
+            return;
+        };
+        let Some(host) = url.host_str() else {
+            return;
+        };
+        let level = storage::get_zoom(&self.db, host).unwrap_or(1.0);
+        wv.set_zoom_level(level);
+    }
+
+    fn zoom_by(&self, factor: f64) {
+        let Some(wv) = self.current_webview() else {
+            return;
+        };
+        let new_level = (wv.zoom_level() * factor).clamp(0.25, 5.0);
+        wv.set_zoom_level(new_level);
+        if let Some(host) = self.current_host() {
+            storage::set_zoom(&self.db, &host, new_level);
+        }
+    }
+
+    fn zoom_reset(&self) {
+        let Some(wv) = self.current_webview() else {
+            return;
+        };
+        wv.set_zoom_level(1.0);
+        if let Some(host) = self.current_host() {
+            storage::set_zoom(&self.db, &host, 1.0);
+        }
+    }
+
+    fn toggle_fullscreen(&self) {
+        if self.window.is_fullscreen() {
+            self.window.unfullscreen();
+        } else {
+            self.window.fullscreen();
         }
     }
 
@@ -971,6 +1745,39 @@ fn sanitize_filename(name: &str) -> String {
         "indirme".to_string()
     } else {
         trimmed.to_string()
+    }
+}
+
+#[allow(deprecated)]
+fn install_completion(address: &Entry, db: &Db) {
+    let model = gtk::ListStore::new(&[glib::Type::STRING]);
+    for url in storage::completion_urls(db, 200) {
+        model.set(&model.append(), &[(0, &url)]);
+    }
+    let completion = gtk::EntryCompletion::builder()
+        .model(&model)
+        .text_column(0)
+        .minimum_key_length(1)
+        .popup_completion(true)
+        .inline_completion(false)
+        .build();
+    address.set_completion(Some(&completion));
+}
+
+fn permission_label(type_name: &str) -> &str {
+    let base = type_name.strip_prefix("WebKit").unwrap_or(type_name);
+    let base = base.strip_suffix("PermissionRequest").unwrap_or(base);
+    match base {
+        "Geolocation" => "Konum",
+        "UserMedia" => "Kamera / mikrofon",
+        "Notification" => "Bildirim",
+        "Clipboard" => "Pano",
+        "PointerLock" => "İşaretçi kilidi",
+        "DeviceInfo" => "Cihaz bilgisi",
+        "WebsiteDataAccess" => "Site verisi erişimi",
+        "MediaKeySystem" => "DRM (medya anahtarı)",
+        "Xr" => "XR / VR",
+        other => other,
     }
 }
 

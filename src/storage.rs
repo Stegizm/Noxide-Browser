@@ -63,6 +63,20 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
              url TEXT NOT NULL UNIQUE,
              title TEXT,
              created_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS zoom (
+             host TEXT PRIMARY KEY,
+             level REAL NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS permissions (
+             host TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             decision TEXT NOT NULL,
+             PRIMARY KEY (host, kind)
+         );
+         CREATE TABLE IF NOT EXISTS session_tabs (
+             url TEXT NOT NULL,
+             pos INTEGER NOT NULL
          );",
     )
 }
@@ -168,5 +182,99 @@ pub fn seed_defaults(db: &Db) {
         ("Wikipedia", "https://www.wikipedia.org"),
     ] {
         add_bookmark(db, url, Some(title));
+    }
+}
+
+pub fn get_zoom(db: &Db, host: &str) -> Option<f64> {
+    let conn = db.borrow();
+    conn.query_row(
+        "SELECT level FROM zoom WHERE host = ?1",
+        params![host],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+pub fn set_zoom(db: &Db, host: &str, level: f64) {
+    let conn = db.borrow();
+    let _ = conn.execute(
+        "INSERT INTO zoom (host, level) VALUES (?1, ?2)
+         ON CONFLICT(host) DO UPDATE SET level = excluded.level",
+        params![host, level],
+    );
+}
+
+/// Daha önce verilmiş izin kararını döndürür: "allow" / "deny".
+pub fn get_permission(db: &Db, host: &str, kind: &str) -> Option<String> {
+    let conn = db.borrow();
+    conn.query_row(
+        "SELECT decision FROM permissions WHERE host = ?1 AND kind = ?2",
+        params![host, kind],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+pub fn set_permission(db: &Db, host: &str, kind: &str, decision: &str) {
+    let conn = db.borrow();
+    let _ = conn.execute(
+        "INSERT INTO permissions (host, kind, decision) VALUES (?1, ?2, ?3)
+         ON CONFLICT(host, kind) DO UPDATE SET decision = excluded.decision",
+        params![host, kind, decision],
+    );
+}
+
+/// Adres çubuğu otomatik tamamlama için geçmiş + yer imlerinden URL'ler.
+pub fn completion_urls(db: &Db, limit: usize) -> Vec<String> {
+    let conn = db.borrow();
+    let mut out: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT url FROM history ORDER BY visited_at DESC LIMIT ?1")
+    {
+        if let Ok(rows) = stmt.query_map(params![limit as i64], |r| r.get::<_, String>(0)) {
+            for url in rows.flatten() {
+                if seen.insert(url.clone()) {
+                    out.push(url);
+                }
+            }
+        }
+    }
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT url FROM bookmarks ORDER BY created_at DESC LIMIT ?1")
+    {
+        if let Ok(rows) = stmt.query_map(params![limit as i64], |r| r.get::<_, String>(0)) {
+            for url in rows.flatten() {
+                if seen.insert(url.clone()) {
+                    out.push(url);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Açık sekmelerin URL listesini oturum olarak kaydeder (tek pencere için).
+pub fn save_session(db: &Db, urls: &[String]) {
+    let conn = db.borrow();
+    let _ = conn.execute("DELETE FROM session_tabs", []);
+    for (i, url) in urls.iter().enumerate() {
+        let _ = conn.execute(
+            "INSERT INTO session_tabs (url, pos) VALUES (?1, ?2)",
+            params![url, i as i64],
+        );
+    }
+}
+
+pub fn load_session(db: &Db) -> Vec<String> {
+    let conn = db.borrow();
+    let Ok(mut stmt) = conn.prepare("SELECT url FROM session_tabs ORDER BY pos ASC") else {
+        return Vec::new();
+    };
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0));
+    match rows {
+        Ok(iter) => iter.filter_map(Result::ok).collect(),
+        Err(_) => Vec::new(),
     }
 }

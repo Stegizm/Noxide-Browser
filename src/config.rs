@@ -36,6 +36,21 @@ pub const CSS: &str = r#"
 .bookmarks-bar {
     padding: 2px 10px 6px 10px;
 }
+.find-bar {
+    padding: 6px 10px;
+    background: alpha(currentColor, 0.06);
+}
+.load-progress {
+    min-height: 3px;
+}
+.load-progress trough {
+    min-height: 3px;
+    border-radius: 0;
+}
+.load-progress progress {
+    min-height: 3px;
+    border-radius: 0;
+}
 .private-badge {
     background: alpha(currentColor, 0.14);
     border-radius: 8px;

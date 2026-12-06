@@ -6,6 +6,12 @@ const LOGO_PNG: &[u8] = include_bytes!("../resources/noxide-logo.png");
 
 static REGISTER: Once = Once::new();
 
+/// Yeni sekme sayfasını, Cargo sürümü gömülü olacak şekilde üretir.
+pub fn home_html() -> String {
+    let version = format!("v{} Alpha", env!("CARGO_PKG_VERSION"));
+    String::from_utf8_lossy(HOME_HTML).replace("__NOXIDE_VERSION__", &version)
+}
+
 /// `sx://newtab/...` özel şemasını WebKit'e kaydeder ve gömülü kaynakları sunar.
 pub fn register_scheme() {
     REGISTER.call_once(|| {
@@ -18,8 +24,14 @@ pub fn register_scheme() {
             let name = path.trim_start_matches('/');
             let name = if name.is_empty() { "index.html" } else { name };
 
+            if matches!(name, "index.html" | "home.html") {
+                let body = home_html().into_bytes();
+                let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from(&body[..]));
+                request.finish(&stream, body.len() as i64, Some("text/html; charset=utf-8"));
+                return;
+            }
+
             let (bytes, content_type): (&'static [u8], &'static str) = match name {
-                "index.html" | "home.html" => (HOME_HTML, "text/html; charset=utf-8"),
                 "bg.jpg" => (BG_JPG, "image/jpeg"),
                 "noxide-logo.png" => (LOGO_PNG, "image/png"),
                 _ => {
@@ -35,4 +47,17 @@ pub fn register_scheme() {
             request.finish(&stream, bytes.len() as i64, Some(content_type));
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_html_has_version() {
+        let html = home_html();
+        assert!(html.contains("id=\"version\""));
+        assert!(html.contains(&format!("v{} Alpha", env!("CARGO_PKG_VERSION"))));
+        assert!(!html.contains("__NOXIDE_VERSION__"));
+    }
 }
