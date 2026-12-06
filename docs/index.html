@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Noxide Browser — Flatpak Deposu</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: #1b1c20; color: #e6e6ea; padding: 24px;
+  }
+  main { max-width: 720px; width: 100%; }
+  h1 { font-size: 2rem; margin: 0 0 4px; }
+  p.sub { color: #a9a9b3; margin: 0 0 28px; }
+  h2 { font-size: 1.05rem; margin: 28px 0 8px; }
+  pre {
+    background: #101013; border: 1px solid #2c2d33; border-radius: 10px;
+    padding: 14px 16px; overflow-x: auto; font-size: 0.9rem;
+  }
+  code { font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; }
+  a { color: #7caeff; }
+  .ok { color: #6cd48b; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Noxide Browser</h1>
+  <p class="sub">Rust + GTK4 + WebKitGTK ile yazılmış hızlı, hafif ve Linux odaklı web tarayıcısı.</p>
+
+  <h2>Flatpak deposunu ekle</h2>
+  <pre><code>flatpak remote-add --if-not-exists --user noxide \
+  https://stegizm.github.io/Noxide-Browser/org.noxide.Browser.flatpakrepo</code></pre>
+
+  <h2>Kur</h2>
+  <pre><code>flatpak install --user noxide org.noxide.Browser</code></pre>
+
+  <h2>Güncelle</h2>
+  <pre><code>flatpak update org.noxide.Browser</code></pre>
+
+  <p class="ok">Depo, GPG ile imzalanmıştır. Güncellemeler otomatik olarak gelir.</p>
+
+  <p style="margin-top:32px">
+    Kaynak kod: <a href="https://github.com/Stegizm/Noxide-Browser">github.com/Stegizm/Noxide-Browser</a><br />
+    Depo tanımı: <a href="org.noxide.Browser.flatpakrepo">org.noxide.Browser.flatpakrepo</a>
+  </p>
+</main>
+</body>
+</html>
