@@ -47,8 +47,12 @@ Firefox'a benzer bir arayüz, GNOME/libadwaita altyapısı ve sistemdeki WebKitG
 - **Geçmiş** — SQLite ile kalıcı gezinme geçmişi ve menüden geçmiş penceresi.
 - **Yer imleri** — yıldız ile ekle/çıkar, yer imi çubuğu ve kalıcı depolama.
 - **İndirmeler** — otomatik `~/İndirilenler`'e kayıt, ilerleme göstergeli indirme listesi.
+- **Reklam/izleyici engelleme** — gömülü filtre listesi + WebKit içerik filtreleri (ağ ve kozmetik).
+- **Userscript desteği** — Greasemonkey tarzı `@match`/`@include` betikleri.
+- **Oturum geri yükleme** — kapatınca açık sekmeler geri gelir; `Ctrl+Shift+T` ile son kapatılan sekme.
+- **Yenilikler ekranı** — her güncellemeden sonra ilk açılışta sürüm notları gösterilir.
 - **Gizli mod** — geçici (ephemeral) oturum; geçmiş ve çerezler diske yazılmaz.
-- **Hafif ve hızlı** — Rust + sistem WebKit motoru; ~3.8 MB optimize ikili dosya.
+- **Hafif ve hızlı** — Rust + sistem WebKit motoru; ~4.0 MB optimize ikili dosya.
 - **Sistem teması** — libadwaita ile açık/koyu temayı otomatik izler.
 
 ## Ekran görüntüsü
@@ -110,6 +114,32 @@ cargo clippy --all-targets
 
 ## Kurulum
 
+### Flatpak (önerilen)
+
+Resmî depodan kurun; güncellemeler otomatik gelir:
+
+```bash
+flatpak remote-add --if-not-exists --user noxide \
+  https://stegizm.github.io/Noxide-Browser/org.noxide.Browser.flatpakrepo
+flatpak install --user noxide org.noxide.Browser
+```
+
+Güncelleme:
+
+```bash
+flatpak update org.noxide.Browser
+```
+
+### Tek dosya bundle
+
+Derlenmiş `.flatpak` paketini indirip kurabilirsiniz:
+
+```bash
+flatpak install --user ./noxide-0.1.0.flatpak
+```
+
+### Kaynaktan
+
 Derlenen ikili dosyayı ve masaüstü girdisini kullanıcı dizinine kurmak için:
 
 ```bash
@@ -136,6 +166,10 @@ Ardından uygulama menüsünden **Noxide Browser** ile veya terminalden `noxide`
 | `Ctrl+W` | Sekmeyi kapat |
 | `Ctrl+L` | Adres çubuğuna odaklan |
 | `Ctrl+R` / `F5` | Yenile / durdur |
+| `Ctrl+F` | Sayfada bul |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Yakınlaştır / uzaklaştır / sıfırla |
+| `F11` | Tam ekran |
+| `Ctrl+Shift+T` | Kapatılan sekmeyi geri aç |
 | `Alt+←` / `Alt+→` | Geri / ileri |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Sonraki / önceki sekme |
 | `Ctrl+Shift+P` | Yeni gizli pencere |
@@ -144,61 +178,83 @@ Ardından uygulama menüsünden **Noxide Browser** ile veya terminalden `noxide`
 
 | Değişken | Açıklama |
 | --- | --- |
-| `NOXIDE_GPU_MODE` | `on` (tam hızlandırma), `dma` (yalnızca DMA-BUF kapalı), `off` (en uyumlu). NVIDIA'da varsayılan `dma`. |
+| `NOXIDE_GPU_MODE` | `on` (tam hızlandırma, varsayılan), `dma` (yalnızca DMA-BUF kapalı), `off` (en uyumlu). |
 | `NOXIDE_NO_MEDIA=1` | Medyayı kapatır; GStreamer kodekleri yoksa kullanışlıdır. |
+| `NOXIDE_NO_ADBLOCK=1` | Yerel reklam/izleyici engellemeyi kapatır. |
+| `NOXIDE_NO_USERSCRIPTS=1` | Kullanıcı betiklerini yüklemeyi kapatır. |
+| `NOXIDE_A11Y=1` | Erişilebilirlik köprüsünü etkin bırakır (varsayılan kapalı). |
 | `NOXIDE_START_URL` | Açılışta bu adresi yükler. |
+| `NOXIDE_NO_RESTORE=1` | Oturum (sekme) geri yüklemeyi kapatır. |
+| `NOXIDE_OPEN_PRIVATE=1` | Açılışta ek gizli pencere açar. |
+| `NOXIDE_NON_UNIQUE=1` | Tek örnek kilidini devre dışı bırakır. |
 | `NOXIDE_DEBUG=1` | Hata ayıklama günlüklerini açar. |
 
-> **NVIDIA notu:** Hibrit Intel+NVIDIA sistemlerde WebKitGTK boş/çökük sayfa
-> çizebiliyor. Uygulama, NVIDIA algıladığında `WEBKIT_DISABLE_DMABUF_RENDERER`
-> (ve gerektiğinde compositing) ayarlarını otomatik uygular. En yüksek performans
-> için `NOXIDE_GPU_MODE=on`, en yüksek uyumluluk için `NOXIDE_GPU_MODE=off` deneyin.
+> **GPU notu:** Hibrit Intel+NVIDIA sistemlerde DMA-BUF kapatmak WebKit sürecini
+> çökertiyor. Bu yüzden varsayılan `on`'dur; sorun yaşarsanız `NOXIDE_GPU_MODE=off`
+> deneyin.
 
 ## Veri konumları
 
 | Veri | Konum |
 | --- | --- |
-| Geçmiş + yer imleri | `~/.local/share/noxide/noxide.db` |
+| Geçmiş + yer imleri + oturum | `~/.local/share/noxide/noxide.db` |
+| Reklam filtre listeleri | `~/.local/share/noxide/filters/*.txt` (ABP/EasyList biçimi) |
+| Kullanıcı betikleri | `~/.local/share/noxide/userscripts/*.js` |
 | Önbellek | `~/.cache/noxide/` |
+
+Flatpak ile kurulduğunda bu yollar `~/.var/app/org.noxide.Browser/...` altındadır.
 
 ## Proje yapısı
 
 ```
 Noxide-Browser/
 ├── Cargo.toml
+├── org.noxide.Browser.yml            # Flatpak manifest
+├── cargo-sources.json                # Flatpak için vendored crate listesi
 ├── data/
-│   ├── org.noxide.Browser.desktop   # masaüstü girdisi
-│   └── icons/org.noxide.Browser.png # uygulama ikonu
+│   ├── org.noxide.Browser.desktop    # masaüstü girdisi
+│   ├── org.noxide.Browser.metainfo.xml # AppStream üst verisi
+│   └── icons/org.noxide.Browser.png  # uygulama ikonu
 ├── resources/
-│   ├── home.html                    # gömülü yeni sekme sayfası
-│   ├── bg.jpg                       # yeni sekme arka planı
-│   └── noxide-logo.png              # marka logosu
+│   ├── home.html                     # gömülü yeni sekme sayfası
+│   ├── bg.jpg                        # yeni sekme arka planı
+│   ├── noxide-logo.png               # marka logosu
+│   └── filters/base.txt              # gömülü temel filtre listesi
 └── src/
-    ├── main.rs          # giriş noktası + GPU ortam ayarları
-    ├── app.rs           # GtkApplication, temalar, eylemler
+    ├── main.rs          # giriş noktası + GPU/a11y ortam ayarları
+    ├── app.rs           # GtkApplication, temalar, eylemler, oturum
     ├── config.rs        # sabitler, CSS, arama URL'si
     ├── window.rs        # ana pencere, sekmeler, araç çubuğu, geçmiş/indirme
     ├── tab.rs           # sekme durumu + WebKit ayarları
     ├── address_bar.rs   # URL / arama normalleştirme
-    ├── newtab.rs        # sx:// şeması ve gömülü kaynaklar
-    └── storage.rs       # SQLite geçmiş + yer imleri
+    ├── newtab.rs        # sx:// şeması, gömülü kaynaklar, Yenilikler
+    ├── filter.rs        # ABP → WebKit içerik filtresi derleyici
+    ├── userscripts.rs   # Greasemonkey tarzı betik yükleyici
+    ├── whatsnew.rs      # sürüm notları sayfası
+    └── storage.rs       # SQLite geçmiş, yer imleri, oturum, ayarlar
 ```
 
 ## Bilinen durumlar
 
 - Yalnızca **Linux** hedeflenir (GTK4 + WebKitGTK).
 - Video oynatma için GStreamer kodekleri gerekir (`gst-plugins-good`, `gst-libav`).
-- Reklam engelleme, kararlılık nedeniyle bu sürümde devre dışıdır; ileride tekrar
-  eklenebilir.
-- Bazı yoğun sitelerde WebKit süreci çökerse sayfa otomatik yeniden yüklenir.
+- **DRM korumalı yayınlar** (Netflix, Disney+ vb.) çalışmaz: WebKitGTK, Google
+  Widevine CDM'i paketlemez. YouTube ve gündelik web sorunsuz çalışır.
+- Tarayıcı eklentileri (Chrome/Firefox WebExtensions) desteklenmez; yerine yerel
+  reklam filtresi ve userscript desteği sunulur.
+- Bazı yoğun sitelerde WebKit süreci çökerse sayfa otomatik yeniden yüklenir; üst
+  üste 3 çökmede hata sayfası gösterilir.
 
 ## Yol haritası
 
+- [x] Oturum geri yükleme (sekmeleri yeniden açma)
+- [x] Reklam/izleyici engelleme (ABP → WebKit içerik filtresi)
+- [x] Çoklu pencere ve sekme sürükle-bırak sıralama
+- [x] Yenilikler (sürüm notları) ekranı
 - [ ] İndirmede "farklı kaydet" diyaloğu
 - [ ] Yer imleri ve geçmiş için gelişmiş yönetim arayüzü
-- [ ] Oturum geri yükleme (sekmeleri yeniden açma)
-- [ ] Reklam/izleyici engelleme (ABP → WebKit içerik filtresi)
-- [ ] Çoklu pencere ve sekme sürükle-bırak sıralama
+- [ ] AppImage / taşınabilir paket
+- [ ] Widevine CDM algılama (kullanıcı sağlar)
 - [ ] Türkçe/İngilizce arayüz yerelleştirmesi
 
 ## Katkı

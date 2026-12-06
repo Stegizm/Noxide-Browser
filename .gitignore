@@ -7,3 +7,12 @@
 /Ekran*.png
 /install.sh
 /push.sh
+
+# Flatpak/AppImage yerel build ciktilari
+/flatpak-build-dir
+/flatpak-repo
+/.flatpak-builder
+/AppDir
+*.AppImage
+*.flatpak
+*.zsync

@@ -20,6 +20,19 @@ pub fn register_scheme() {
         };
 
         context.register_uri_scheme("sx", |request| {
+            let uri = request.uri().map(|u| u.to_string()).unwrap_or_default();
+            let host = url::Url::parse(&uri)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_default();
+
+            if host == "whatsnew" {
+                let body = crate::whatsnew::page_html().into_bytes();
+                let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from(&body[..]));
+                request.finish(&stream, body.len() as i64, Some("text/html; charset=utf-8"));
+                return;
+            }
+
             let path = request.path().map(|p| p.to_string()).unwrap_or_default();
             let name = path.trim_start_matches('/');
             let name = if name.is_empty() { "index.html" } else { name };

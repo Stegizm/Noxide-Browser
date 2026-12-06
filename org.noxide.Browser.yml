@@ -1,0 +1,54 @@
+app-id: org.noxide.Browser
+runtime: org.gnome.Platform
+runtime-version: '49'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: noxide
+
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=xdg-download
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.Notifications
+  - --env=GTK_A11Y=none
+  - --env=NO_AT_BRIDGE=1
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/noxide/cargo
+
+modules:
+  - name: noxide
+    buildsystem: simple
+    build-commands:
+      - mkdir -p $CARGO_HOME
+      - printf '[source.crates-io]\nreplace-with = "vendored-sources"\n\n[source.vendored-sources]\ndirectory = "vendor"\n' > $CARGO_HOME/config.toml
+      - cargo --offline build --release
+      - install -Dm755 target/release/noxide /app/bin/noxide
+      - install -Dm644 data/org.noxide.Browser.desktop /app/share/applications/org.noxide.Browser.desktop
+      - install -Dm644 data/org.noxide.Browser.metainfo.xml /app/share/metainfo/org.noxide.Browser.metainfo.xml
+      - install -Dm644 data/icons/org.noxide.Browser.png /app/share/icons/hicolor/512x512/apps/org.noxide.Browser.png
+    sources:
+      - type: dir
+        path: .
+        skip:
+          - .git
+          - .gh-token
+          - target
+          - flatpak-build-dir
+          - flatpak-repo
+          - docs
+          - AppDir
+          - install.sh
+          - push.sh
+          - "*.flatpak"
+          - "*.AppImage"
+          - "*.zsync"
+      - cargo-sources.json

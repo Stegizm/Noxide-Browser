@@ -47,6 +47,7 @@ pub fn run() -> glib::ExitCode {
             if std::env::var_os("NOXIDE_NO_RESTORE").is_none() {
                 browser.restore_session();
             }
+            browser.show_whatsnew_if_updated();
             if std::env::var_os("NOXIDE_OPEN_PRIVATE").is_some() {
                 spawn_window(app, &windows, true, None);
             }

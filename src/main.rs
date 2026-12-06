@@ -6,6 +6,7 @@ mod newtab;
 mod storage;
 mod tab;
 mod userscripts;
+mod whatsnew;
 mod window;
 
 fn main() -> glib::ExitCode {

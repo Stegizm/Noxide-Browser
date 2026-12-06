@@ -286,7 +286,25 @@ impl Browser {
             .unwrap_or_else(|| config::NEWTAB_URI.to_string());
         ui.add_tab(&start_uri);
         ui.address.grab_focus();
+
         ui
+    }
+
+    /// Sürüm güncellendiyse (yeni kullanıcı değilse) "Yenilikler" sekmesini açar.
+    /// Oturum geri yüklemesinden sonra çağrılmalı ki sekme öne gelsin.
+    pub fn show_whatsnew_if_updated(&self) {
+        if self.private || !crate::whatsnew::first_time() {
+            return;
+        }
+        let current = crate::whatsnew::current_version();
+        match storage::get_setting(&self.db, "last_seen_version") {
+            None => storage::set_setting(&self.db, "last_seen_version", current),
+            Some(prev) if prev != current => {
+                storage::set_setting(&self.db, "last_seen_version", current);
+                self.add_tab("sx://whatsnew");
+            }
+            _ => {}
+        }
     }
 
     pub fn id(&self) -> u64 {
@@ -1407,7 +1425,7 @@ impl Browser {
             .iter()
             .filter_map(|t| t.webview.uri())
             .map(|u| u.to_string())
-            .filter(|u| !u.starts_with("sx://newtab"))
+            .filter(|u| !u.starts_with("sx://"))
             .collect();
         storage::save_session(&self.db, &urls);
     }

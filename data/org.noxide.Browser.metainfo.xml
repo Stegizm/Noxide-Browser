@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.noxide.Browser</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Noxide Browser</name>
+  <summary>Hizli ve hafif web tarayicisi</summary>
+  <description>
+    <p>
+      Noxide Browser, GTK 4 ve WebKitGTK 6.0 uzerine kurulu hizli ve hafif bir
+      web tarayicisidir. Sekmeler, yer imleri, gecmis, gizli mod, indirmeler,
+      oturum geri yukleme, yerel reklam/izleyici engelleme (content filter) ve
+      UserScript destegi sunar.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.noxide.Browser.desktop</launchable>
+  <categories>
+    <category>Network</category>
+    <category>WebBrowser</category>
+  </categories>
+  <url type="homepage">https://github.com/Stegizm/Noxide-Browser</url>
+  <url type="bugtracker">https://github.com/Stegizm/Noxide-Browser/issues</url>
+  <developer id="org.noxide">
+    <name>Stegizm</name>
+  </developer>
+  <provides>
+    <binary>noxide</binary>
+  </provides>
+  <releases>
+    <release version="0.1.0" date="2026-12-06">
+      <description>
+        <p>Ilk surum: sekmeler, yer imleri, gecmis, gizli mod, indirmeler,
+        oturum geri yukleme, yerel reklam engelleme ve UserScript destegi.</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

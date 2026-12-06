@@ -77,6 +77,10 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS session_tabs (
              url TEXT NOT NULL,
              pos INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS settings (
+             key TEXT PRIMARY KEY,
+             value TEXT
          );",
     )
 }
@@ -277,4 +281,23 @@ pub fn load_session(db: &Db) -> Vec<String> {
         Ok(iter) => iter.filter_map(Result::ok).collect(),
         Err(_) => Vec::new(),
     }
+}
+
+pub fn get_setting(db: &Db, key: &str) -> Option<String> {
+    let conn = db.borrow();
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        params![key],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+pub fn set_setting(db: &Db, key: &str, value: &str) {
+    let conn = db.borrow();
+    let _ = conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    );
 }
